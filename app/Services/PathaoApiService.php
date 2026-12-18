@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\Outlet;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Cache;
 
@@ -12,24 +13,66 @@ class PathaoApiService
     protected $clientSecret;
     protected $username;
     protected $password;
+    protected $storeId;
 
-
-    public function __construct()
+    /**
+     * Built with the default account from config/services.php. Pass $overrides
+     * (any of the config keys) to talk to Pathao with other credentials.
+     */
+    public function __construct(array $overrides = [])
     {
-        $this->baseUrl = env('PATHAO_BASE_URL');
-        $this->clientId = env('PATHAO_CLIENT_ID');
-        $this->clientSecret = env('PATHAO_CLIENT_SECRET');
-        $this->username = env('PATHAO_EMAIL');
-        $this->password = env('PATHAO_PASSWORD');
+        $config = array_merge(config('services.pathao', []), array_filter($overrides, 'filled'));
+
+        $this->baseUrl = rtrim($config['base_url'] ?? '', '/');
+        $this->clientId = $config['client_id'] ?? null;
+        $this->clientSecret = $config['client_secret'] ?? null;
+        $this->username = $config['username'] ?? null;
+        $this->password = $config['password'] ?? null;
+        $this->storeId = $config['store_id'] ?? null;
+    }
+
+    /**
+     * Service for an outlet: its own store and, if it has them, its own
+     * merchant credentials. Falls back to the default account for anything
+     * the outlet leaves empty, or for every value when it does not use its own
+     * Pathao settings at all.
+     */
+    public function forOutlet(?Outlet $outlet): self
+    {
+        if (!$outlet || !$outlet->use_own_pathao) {
+            return $this;
+        }
+
+        $overrides = ['store_id' => $outlet->pathao_store_id];
+
+        if ($outlet->hasOwnPathaoCredentials()) {
+            $overrides += [
+                'client_id' => $outlet->pathao_client_id,
+                'client_secret' => $outlet->pathao_client_secret,
+                'username' => $outlet->pathao_username,
+                'password' => $outlet->pathao_password,
+            ];
+        }
+
+        return new static($overrides);
+    }
+
+    public function getStoreId()
+    {
+        return (int) $this->storeId;
     }
 
     // Method to get the access token
     public function getAccessToken()
     {
-        // Check if the token is cached and not expired
-        // Cache::forget('pathao_access_token');
-        if (Cache::has('pathao_access_token')) {
-            return Cache::get('pathao_access_token');
+        // One cached token per credential set, so outlets with their own
+        // account never reuse the default account's token (or each other's).
+        $cacheKey = 'pathao_access_token_' . md5(implode('|', [
+            $this->baseUrl, $this->clientId, $this->clientSecret, $this->username, $this->password,
+        ]));
+
+        if (Cache::has($cacheKey)) {
+            return Cache::get($cacheKey);
         }
 
         // Request a new access token
@@ -47,7 +90,7 @@ class PathaoApiService
             $expiresIn = $response->json('expires_in');
 
             // Cache the token with an expiry time
-            Cache::put('pathao_access_token', $accessToken, $expiresIn);
+            Cache::put($cacheKey, $accessToken, $expiresIn);
 
             return $accessToken;
         }

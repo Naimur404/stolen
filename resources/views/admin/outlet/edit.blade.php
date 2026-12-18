@@ -32,7 +32,7 @@
 				<div class="card">
 
 
-                        {!! Form::model($outlet, ['route'=>['outlet.update', $outlet->id], 'method'=>'PUT','class' => 'needs-validation', 'novalidate'=> '']) !!}
+                        {!! Form::model($outlet, ['route'=>['outlet.update', $outlet->id], 'method'=>'PUT', 'files' => true,'class' => 'needs-validation', 'novalidate'=> '']) !!}
 
                         @include('admin.outlet.fields')
 

@@ -99,7 +99,7 @@ class OutletInvoiceController extends Controller
         $checkOutletCourierActive = Outlet::where('id', $input['outlet_id'])->first();
         if ($checkOutletCourierActive->is_active_courier_gateway == 1) {
             if ($this->setting->courier_gateway != null && $this->setting->courier_gateway == 'pathao') {
-                $this->handlePathaoOrderCreation($input, $customer, $outletInvoice, $totalWithDelivery);
+                $this->handlePathaoOrderCreation($input, $customer, $outletInvoice, $totalWithDelivery, $checkOutletCourierActive);
             } else if ($this->setting->courier_gateway != null && $this->setting->courier_gateway == 'steadfast') {
                 $this->handleSteadfastOrderCreation($input, $customer, $outletInvoice, $totalWithDelivery);
             }
@@ -235,11 +235,14 @@ class OutletInvoiceController extends Controller
     }
 
     // Handles Pathao order creation and SMS notifications
-    private function handlePathaoOrderCreation($input, $customer, $outletInvoice, $totalWithDelivery)
+    private function handlePathaoOrderCreation($input, $customer, $outletInvoice, $totalWithDelivery, Outlet $outlet)
     {
-        $parsedData = $this->pathaoApiService->parseAddress($input['address']);
+        // The outlet's own Pathao store/account if it has one, otherwise the default.
+        $pathao = $this->pathaoApiService->forOutlet($outlet);
+
+        $parsedData = $pathao->parseAddress($input['address']);
         $orderData = [
-            "store_id" => 6173,
+            "store_id" => $pathao->getStoreId(),
             "merchant_order_id" => $outletInvoice->id,
             "recipient_name" => $input['name'],
             "recipient_phone" => $input['mobile'],
@@ -253,7 +256,7 @@ class OutletInvoiceController extends Controller
             "amount_to_collect" => (int)$outletInvoice->due_amount,
         ];
 
-        $response = $this->pathaoApiService->createOrder($orderData);
+        $response = $pathao->createOrder($orderData);
         $shortLinkUrl = $this->generateShortTrackingLink($response, $outletInvoice);
 
         if ($this->setting->sms_gateway == 'twilio' && $this->setting->sms_gateway != null) {

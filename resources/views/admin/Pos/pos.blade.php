@@ -481,7 +481,7 @@
                     'Accept': 'application/json',
                     'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').getAttribute('content')
                 },
-                body: JSON.stringify({ address: address })
+                body: JSON.stringify({ address: address, outlet_id: $('input[name="outlet_id"]').val() })
             })
             .then(response => response.json())
             .then(data => {

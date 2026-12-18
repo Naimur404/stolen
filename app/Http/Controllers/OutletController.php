@@ -9,6 +9,7 @@ use Exception;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
 use Yajra\DataTables\Facades\DataTables;
 
 class OutletController extends Controller
@@ -70,13 +71,7 @@ class OutletController extends Controller
      */
     public function store(Request $request)
     {
-        $request->validate([
-            'outlet_name' => 'required|string',
-            'mobile' => 'required|min:11',
-
-
-        ]);
-        $input = $request->all();
+        $input = $this->validatedInput($request, new Outlet());
         try {
             Outlet::create($input);
 
@@ -117,13 +112,7 @@ class OutletController extends Controller
      */
     public function update(Request $request, Outlet $outlet)
     {
-        $request->validate([
-            'outlet_name' => 'required|string',
-            'mobile' => 'required|min:11',
-
-
-        ]);
-        $input = $request->all();
+        $input = $this->validatedInput($request, $outlet);
         try {
             $outlet->update($input);
 
@@ -149,6 +138,82 @@ class OutletController extends Controller
             return redirect()->route('outlet.index')->with('success', $e->getMessage());
         }
     }
+    /**
+     * Validate the outlet form and turn it into model attributes, including the
+     * optional invoice logo and the optional outlet-specific Pathao settings.
+     */
+    private function validatedInput(Request $request, Outlet $outlet): array
+    {
+        $useOwnPathao = $request->boolean('use_own_pathao');
+
+        $request->validate([
+            'outlet_name' => 'required|string',
+            'mobile' => 'required|min:11',
+            'invoice_logo' => 'nullable|image|mimes:png,jpg,jpeg,gif|max:2048',
+            'use_own_pathao' => 'nullable|boolean',
+            'pathao_store_id' => $useOwnPathao ? 'required|integer|min:1' : 'nullable',
+            'pathao_client_id' => 'nullable|string|max:255',
+            'pathao_username' => $useOwnPathao ? 'nullable|required_with:pathao_client_id|string|max:255' : 'nullable|string|max:255',
+            // A blank secret or password on edit keeps the stored one.
+            'pathao_client_secret' => [
+                'nullable', 'string',
+                Rule::requiredIf($useOwnPathao && $request->filled('pathao_client_id') && blank($outlet->pathao_client_secret)),
+            ],
+            'pathao_password' => [
+                'nullable', 'string',
+                Rule::requiredIf($useOwnPathao && $request->filled('pathao_client_id') && blank($outlet->pathao_password)),
+            ],
+        ], [
+            'pathao_store_id.required' => 'Pathao Store ID is required when the outlet uses its own Pathao settings.',
+            'pathao_username.required_with' => 'Pathao username (email) is required with a client ID.',
+            'pathao_client_secret.required' => 'Pathao client secret is required with a client ID.',
+            'pathao_password.required' => 'Pathao password is required with a client ID.',
+        ]);
+
+        $input = $request->only(['outlet_name', 'mobile', 'address', 'details', 'is_active_courier_gateway', 'is_active']);
+        $input['use_own_pathao'] = $useOwnPathao;
+
+        if ($useOwnPathao) {
+            $input['pathao_store_id'] = $request->pathao_store_id;
+
+            if ($request->filled('pathao_client_id')) {
+                // Own merchant account.
+                $input['pathao_client_id'] = $request->pathao_client_id;
+                $input['pathao_username'] = $request->pathao_username;
+                if ($request->filled('pathao_client_secret')) {
+                    $input['pathao_client_secret'] = $request->pathao_client_secret;
+                }
+                if ($request->filled('pathao_password')) {
+                    $input['pathao_password'] = $request->pathao_password;
+                }
+            } else {
+                // Own store on the default account: forget any old credentials.
+                $input['pathao_client_id'] = null;
+                $input['pathao_client_secret'] = null;
+                $input['pathao_username'] = null;
+                $input['pathao_password'] = null;
+            }
+        }
+
+        // Invoice logo: a new upload replaces the old one; "remove" goes back to the default logo.
+        if ($request->hasFile('invoice_logo')) {
+            $this->deleteLogoFile($outlet->invoice_logo);
+            $input['invoice_logo'] = imageUp($request->file('invoice_logo'));
+        } elseif ($request->boolean('remove_invoice_logo')) {
+            $this->deleteLogoFile($outlet->invoice_logo);
+            $input['invoice_logo'] = null;
+        }
+
+        return $input;
+    }
+
+    private function deleteLogoFile(?string $file): void
+    {
+        if ($file && file_exists(public_path('uploads/' . $file))) {
+            unlink(public_path('uploads/' . $file));
+        }
+    }
+
     public function active($id, $status)
     {
 

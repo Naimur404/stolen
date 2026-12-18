@@ -91,7 +91,7 @@
             $outlet = App\Models\Outlet::where('id',$outletInvoice->outlet_id)->first();
         @endphp
 
-        <img class="pos-logo" src="{{asset('uploads/'.$app_setting->logo)}}" alt="">
+        <img class="pos-logo" src="{{asset('uploads/'.($outlet ? $outlet->invoiceLogo() : $app_setting->logo))}}" alt="">
         <p><b style="font-size: 20px">{{ $outletInvoice->outlet->outlet_name ?? '' }}</b> <br>
             {{ $outletInvoice->outlet->address ?? '' }} <br>
             {{ $outletInvoice->outlet->mobile ?? '' }}</p>

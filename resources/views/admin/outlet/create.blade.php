@@ -32,7 +32,7 @@
 				<div class="card">
 
 
-                        {!! Form::open(['route'=>'outlet.store', 'method'=>'POST', 'role' => 'form','class' => 'needs-validation', 'novalidate'=> '']) !!}
+                        {!! Form::open(['route'=>'outlet.store', 'method'=>'POST', 'files' => true, 'role' => 'form','class' => 'needs-validation', 'novalidate'=> '']) !!}
 
                         @include('admin.outlet.fields')
 
