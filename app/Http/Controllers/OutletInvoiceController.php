@@ -35,6 +35,9 @@ class OutletInvoiceController extends Controller
      */
     private $pathaoApiService, $setting;
 
+    // SMS [number, text] to send after the sale is saved; see dispatchPendingSms()
+    private $pendingSms = [];
+
     public function __construct(PathaoApiService $pathaoApiService)
     {
         $this->setting = Settings::first() ?? new Settings();
@@ -85,33 +88,58 @@ class OutletInvoiceController extends Controller
         // Validate the incoming request data
         $this->validateRequest($request);
 
-        // Get or create customer
-        $customer = $this->getOrCreateCustomer($input);
+        // All or nothing: if any step fails, including the courier order, nothing is
+        // saved and the cashier can retry, instead of an invoice without items or stock updates.
+        try {
+            $outletInvoice = DB::transaction(function () use ($request, $input) {
+                // Get or create customer
+                $customer = $this->getOrCreateCustomer($input);
 
-        // Calculate discounts and delivery charges
-        $discount = $this->calculateDiscount($request);
-        [$grandTotal, $totalWithDelivery] = $this->calculateTotalWithDelivery($input);
+                // Calculate discounts and delivery charges
+                $discount = $this->calculateDiscount($request);
+                [$grandTotal, $totalWithDelivery] = $this->calculateTotalWithDelivery($input);
 
-        // Prepare and create the invoice
-        $outletInvoice = $this->createInvoice($input, $customer, $discount, $grandTotal, $totalWithDelivery);
+                // Prepare and create the invoice
+                $outletInvoice = $this->createInvoice($input, $customer, $discount, $grandTotal, $totalWithDelivery);
 
-        // Handle Pathao API integration if needed
-        $checkOutletCourierActive = Outlet::where('id', $input['outlet_id'])->first();
-        if ($checkOutletCourierActive->is_active_courier_gateway == 1) {
-            if ($this->setting->courier_gateway != null && $this->setting->courier_gateway == 'pathao') {
-                $this->handlePathaoOrderCreation($input, $customer, $outletInvoice, $totalWithDelivery);
-            } else if ($this->setting->courier_gateway != null && $this->setting->courier_gateway == 'steadfast') {
-                $this->handleSteadfastOrderCreation($input, $customer, $outletInvoice, $totalWithDelivery);
-            }
+                // Log redeem points if applicable
+                $this->logRedeemPoints($request, $customer, $outletInvoice);
+
+                // Process and save invoice details and update stock
+                $this->processInvoiceDetails($input, $outletInvoice);
+
+                // Courier last: a rollback cannot undo an order already placed with the
+                // courier, so place it only once everything else has been written.
+                $this->createCourierOrder($input, $customer, $outletInvoice, $totalWithDelivery);
+
+                return $outletInvoice;
+            });
+        } catch (\Throwable $e) {
+            $this->pendingSms = [];
+            report($e);
+
+            return response()->json(['message' => 'Failed to save the invoice. Nothing was saved, please try again.'], 500);
         }
 
-        // Log redeem points if applicable
-        $this->logRedeemPoints($request, $customer, $outletInvoice);
-
-        // Process and save invoice details and update stock
-        $this->processInvoiceDetails($input, $outletInvoice);
+        // Only now that the sale is saved.
+        $this->dispatchPendingSms();
 
         return response()->json(['data' => $outletInvoice]);
+    }
+
+    // Places the courier order when the outlet has its courier gateway active
+    private function createCourierOrder($input, $customer, $outletInvoice, $totalWithDelivery)
+    {
+        $outlet = Outlet::where('id', $input['outlet_id'])->first();
+        if ($outlet->is_active_courier_gateway != 1) {
+            return;
+        }
+
+        if ($this->setting->courier_gateway == 'pathao') {
+            $this->handlePathaoOrderCreation($input, $customer, $outletInvoice, $totalWithDelivery, $outlet);
+        } else if ($this->setting->courier_gateway == 'steadfast') {
+            $this->handleSteadfastOrderCreation($input, $customer, $outletInvoice, $totalWithDelivery);
+        }
     }
 
     // Validates the incoming request data
@@ -235,11 +263,14 @@ class OutletInvoiceController extends Controller
     }
 
     // Handles Pathao order creation and SMS notifications
-    private function handlePathaoOrderCreation($input, $customer, $outletInvoice, $totalWithDelivery)
+    private function handlePathaoOrderCreation($input, $customer, $outletInvoice, $totalWithDelivery, Outlet $outlet)
     {
-        $parsedData = $this->pathaoApiService->parseAddress($input['address']);
+        // The outlet's own Pathao store/account if it has one, otherwise the default.
+        $pathao = $this->pathaoApiService->forOutlet($outlet);
+
+        $parsedData = $pathao->parseAddress($input['address']);
         $orderData = [
-            "store_id" => 6173,
+            "store_id" => $pathao->getStoreId(),
             "merchant_order_id" => $outletInvoice->id,
             "recipient_name" => $input['name'],
             "recipient_phone" => $input['mobile'],
@@ -253,7 +284,7 @@ class OutletInvoiceController extends Controller
             "amount_to_collect" => (int)$outletInvoice->due_amount,
         ];
 
-        $response = $this->pathaoApiService->createOrder($orderData);
+        $response = $pathao->createOrder($orderData);
         $shortLinkUrl = $this->generateShortTrackingLink($response, $outletInvoice);
 
         if ($this->setting->sms_gateway == 'twilio' && $this->setting->sms_gateway != null) {
@@ -344,21 +375,36 @@ class OutletInvoiceController extends Controller
             ->decrement('quantity', $input['quantity'][$index]);
     }
 
-    // Sends a welcome SMS
+    // Sends a welcome SMS (once the sale is saved)
     private function sendWelcomeSMS($mobile, $customerName, $outletId)
     {
         if ($outletId != 4) {
             $outletName = Outlet::where('id', $outletId)->value('outlet_name');
             $text = "Thanks for shopping $outletName, We hope to see you again soon! See what's new: https://stolen.com.bd";
-            SendSMSJob::dispatch('880' . substr($mobile, 1), $text);
+            $this->pendingSms[] = ['880' . substr($mobile, 1), $text];
         }
     }
 
-    // Sends an order tracking SMS
+    // Sends an order tracking SMS (once the sale is saved)
     private function sendOrderTrackingSMS($mobile, $customerName, $trackingUrl)
     {
         $text = "Hey $customerName, thanks for shopping at Stolen! Your order is on its way! Tracking: $trackingUrl";
-        SendSMSJob::dispatch('880' . substr($mobile, 1), $text);
+        $this->pendingSms[] = ['880' . substr($mobile, 1), $text];
+    }
+
+    // Sends the SMS collected while saving the sale. Runs after the transaction, so no
+    // SMS goes out for a sale that was rolled back, and a failed SMS cannot fail a saved sale.
+    private function dispatchPendingSms()
+    {
+        foreach ($this->pendingSms as [$number, $text]) {
+            try {
+                SendSMSJob::dispatch($number, $text);
+            } catch (\Throwable $e) {
+                report($e);
+            }
+        }
+
+        $this->pendingSms = [];
     }
 
 

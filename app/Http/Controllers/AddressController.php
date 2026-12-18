@@ -2,9 +2,9 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Outlet;
 use App\Services\PathaoApiService;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Http;
 
 class AddressController extends Controller
 {
@@ -17,19 +17,17 @@ class AddressController extends Controller
 
     public function parseAddress(Request $request)
     {
-        $accessToken = $this->pathaoApiService->getAccessToken();
+        // Parse with the same Pathao account the outlet's orders will be created on.
+        $outlet = $request->filled('outlet_id') ? Outlet::find($request->outlet_id) : null;
 
-        // Call the address-parser API
-        $response = Http::withToken($accessToken)
-            ->post("https://api-hermes.pathao.com/aladdin/api/v1/address-parser", [
-                'address' => $request->address,
-            ]);
-
-        if ($response->successful()) {
-            return response()->json($response->json());
+        try {
+            $data = $this->pathaoApiService->forOutlet($outlet)->parseAddress($request->address);
+        } catch (\Exception $e) {
+            report($e);
+            return response()->json(['error' => 'Failed to parse address'], 400);
         }
 
-        return response()->json(['error' => 'Failed to parse address'], 400);
+        return response()->json(['type' => 'success', 'data' => $data]);
     }
 
     public function createOrder(Request $request)
@@ -44,7 +42,7 @@ class AddressController extends Controller
 
         // Create order with dynamic city and zone
         $orderData = [
-            "store_id" => 6173,
+            "store_id" => $this->pathaoApiService->getStoreId(),
             "recipient_name" => "John Doe",
             "recipient_phone" => "01309092748",
             "recipient_address" => $address,
